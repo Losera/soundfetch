@@ -151,6 +151,12 @@ soundfetch freesound auth
 soundfetch freesound download "piano" --mode original -o out/
 ```
 
+Both values come from your Freesound API credentials page. The client secret
+is the "Client secret/Api key" value, so it is the same as `FREESOUND_API_KEY`.
+Register `http://localhost:8765/callback` as the callback URL (or pass the
+registered one with `--redirect-uri`). The browser flow uses PKCE (`S256`)
+and a `state` check.
+
 OAuth tokens are cached at `$SOUNDFETCH_CONFIG_DIR/freesound.json` (by default
 `~/.config/soundfetch/freesound.json`) with mode `0600` and are refreshed when
 they expire. Run `soundfetch freesound status` to inspect configuration.
