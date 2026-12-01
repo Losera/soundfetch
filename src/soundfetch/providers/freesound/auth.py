@@ -19,6 +19,7 @@ import time
 import webbrowser
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import requests
 
@@ -167,14 +168,18 @@ class OAuthClient:
         verifier, challenge = _pkce_pair()
         state = secrets.token_urlsafe(32)
         url = self.authorize_url(code_challenge=challenge, state=state)
-        print(f"Opening your browser to authorize soundfetch:\n{url}")
-        print(f"(waiting for callback at {self.redirect_uri})")
-        try:
-            webbrowser.open(url)
-        except Exception:
-            print("Could not open a browser automatically — open the URL above manually.")
+        # Bind the callback server before opening the browser: a fast
+        # redirect would otherwise hit a port nobody is listening on yet.
+        httpd, handler = _bind_callback_server(self.redirect_uri)
+        with httpd:
+            print(f"Opening your browser to authorize soundfetch:\n{url}")
+            print(f"(waiting for callback at {self.redirect_uri})")
+            try:
+                webbrowser.open(url)
+            except Exception:
+                print("Could not open a browser automatically — open the URL above manually.")
 
-        result = _wait_for_code(self.redirect_uri)
+            result = _serve_until_code(httpd, handler, self.redirect_uri)
         # Freesound docs: check `state` before acting on anything else in the callback.
         if not secrets.compare_digest(result.get("state", ""), state):
             raise AuthError(
@@ -205,6 +210,13 @@ class OAuthClient:
 
 def _wait_for_code(redirect_uri: str, timeout: float = 300.0) -> dict[str, str]:
     """Run a tiny localhost HTTP server; return the callback's code/state or error params."""
+    httpd, handler = _bind_callback_server(redirect_uri)
+    with httpd:
+        return _serve_until_code(httpd, handler, redirect_uri, timeout)
+
+
+def _bind_callback_server(redirect_uri: str) -> tuple[Any, Any]:
+    """Bind (and listen on) the localhost callback server; return ``(server, handler_cls)``."""
     from urllib.parse import parse_qs, urlparse
 
     import http.server
@@ -255,13 +267,19 @@ def _wait_for_code(redirect_uri: str, timeout: float = 300.0) -> dict[str, str]:
             f"Freesound app registration."
         ) from exc
 
-    with httpd:
-        httpd.timeout = 0.5
-        deadline = time.time() + timeout
-        while time.time() < deadline:
-            httpd.handle_request()
-            if Handler.result:
-                return Handler.result
+    return httpd, Handler
+
+
+def _serve_until_code(
+    httpd: Any, handler: Any, redirect_uri: str, timeout: float = 300.0
+) -> dict[str, str]:
+    """Handle callback requests on a bound server until one carries code/error."""
+    httpd.timeout = 0.5
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        httpd.handle_request()
+        if handler.result:
+            return dict(handler.result)
     raise AuthError(f"timed out waiting for authorization callback at {redirect_uri}")
 
 
