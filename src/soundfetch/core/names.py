@@ -52,11 +52,14 @@ def unique_path(dest_dir: Path, stem: str, ext: str, *, taken: set[str] | None =
     resolve outside `dest_dir`, so a caller that skips sanitization fails
     loudly here instead of silently writing outside the output directory.
     """
-    taken = set(taken or ())
+    # Compare case-insensitively: on case-insensitive filesystems (macOS,
+    # Windows) "Rain.wav" and "rain.wav" are the same file, and two concurrent
+    # downloads would otherwise share one .part. The result keeps its casing.
+    folded = {name.casefold() for name in (taken or ())}
     ext = ext.lstrip(".")
     candidate = f"{stem}.{ext}"
     counter = 1
-    while candidate in taken or (dest_dir / candidate).exists():
+    while candidate.casefold() in folded or (dest_dir / candidate).exists():
         candidate = f"{stem} ({counter}).{ext}"
         counter += 1
     result = dest_dir / candidate
