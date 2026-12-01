@@ -33,7 +33,7 @@ import requests
 from ...core.downloader import DownloadError, stream_to_file
 from ...core.model import DownloadResult, SearchPage, SearchParams, SoundRef
 from ...core.names import sanitize_ext
-from ...core.net import get_json
+from ...core.net import HttpError, get_json
 from ...core.provider import ProgressCallback
 from .filters import build_query
 
@@ -117,7 +117,13 @@ class ArchiveProvider:
         identifier = doc.get("identifier")
         if not identifier:
             return None
-        picked = self._pick_audio_file(identifier)
+        try:
+            picked = self._pick_audio_file(identifier)
+        except (HttpError, requests.RequestException) as exc:
+            # One bad item (e.g. a 503 from /metadata/<id>) must not discard
+            # the rest of the page; skip it and keep going.
+            log.warning("skip %s: metadata lookup failed: %s", identifier, exc)
+            return None
         if picked is None:
             log.info("skip %s: no audio file in item", identifier)
             return None

@@ -94,18 +94,52 @@ class TestPickAudioFormat:
 
     def test_picks_highest_abr(self):
         formats = [
-            {"vcodec": "none", "acodec": "opus", "abr": 48, "format_id": "low"},
-            {"vcodec": "none", "acodec": "mp4a", "abr": 129, "format_id": "high"},
+            {"vcodec": "none", "acodec": "opus", "abr": 48, "format_id": "low", "url": "https://cdn.test/low"},
+            {"vcodec": "none", "acodec": "mp4a", "abr": 129, "format_id": "high", "url": "https://cdn.test/high"},
             {"vcodec": "avc1", "acodec": "mp4a", "abr": 999, "format_id": "video"},
         ]
         assert _pick_audio_format(formats)["format_id"] == "high"
 
     def test_falls_back_to_tbr_when_abr_missing(self):
         formats = [
-            {"vcodec": "none", "acodec": "opus", "abr": None, "tbr": 50, "format_id": "a"},
-            {"vcodec": "none", "acodec": "opus", "abr": None, "tbr": 90, "format_id": "b"},
+            {"vcodec": "none", "acodec": "opus", "abr": None, "tbr": 50, "format_id": "a", "url": "https://cdn.test/a"},
+            {"vcodec": "none", "acodec": "opus", "abr": None, "tbr": 90, "format_id": "b", "url": "https://cdn.test/b"},
         ]
         assert _pick_audio_format(formats)["format_id"] == "b"
+
+    def test_skips_hls_formats(self):
+        """SF-12: an m3u8 playlist is not an audio file stream_to_file can save."""
+        formats = [
+            {"vcodec": "none", "acodec": "opus", "abr": 160, "format_id": "hls",
+             "protocol": "m3u8_native", "url": "https://cdn.test/x.m3u8"},
+            {"vcodec": "none", "acodec": "mp3", "abr": 128, "format_id": "http",
+             "protocol": "https", "url": "https://cdn.test/x.mp3"},
+        ]
+        assert _pick_audio_format(formats)["format_id"] == "http"
+
+    def test_skips_formats_without_url(self):
+        formats = [
+            {"vcodec": "none", "acodec": "opus", "abr": 160, "format_id": "dash",
+             "protocol": "http_dash_segments", "fragments": [{}]},
+            {"vcodec": "none", "acodec": "opus", "abr": 1, "format_id": "nourl"},
+        ]
+        assert _pick_audio_format(formats) is None
+
+    def test_missing_protocol_requires_http_url_scheme(self):
+        formats = [
+            {"vcodec": "none", "acodec": "opus", "abr": 160, "format_id": "rtmp",
+             "url": "rtmp://cdn.test/x"},
+            {"vcodec": "none", "acodec": "opus", "abr": 50, "format_id": "plain",
+             "url": "https://cdn.test/x.opus"},
+        ]
+        assert _pick_audio_format(formats)["format_id"] == "plain"
+
+    def test_only_streaming_formats_returns_none(self):
+        formats = [
+            {"vcodec": "none", "acodec": "opus", "abr": 160, "format_id": "hls",
+             "protocol": "m3u8", "url": "https://cdn.test/x.m3u8"},
+        ]
+        assert _pick_audio_format(formats) is None
 
 
 class TestMatchesLicense:
@@ -335,6 +369,32 @@ class TestDownload:
 
         with pytest.raises(DownloadError):
             provider.download(ref, tmp_path / "out")
+
+    def test_fragment_only_format_raises_download_error(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ):
+        """SF-12: a fragment-only format (no `url`) used to raise a raw KeyError."""
+        provider = VideoProvider()
+        dash = {"format_id": "dash", "vcodec": "none", "acodec": "opus", "abr": 1,
+                "protocol": "http_dash_segments", "fragments": [{}]}
+        monkeypatch.setattr(provider, "_resolve", lambda url: _full_info("abc", url, "x", [dash]))
+        ref = SoundRef(provider="video", provider_id="abc", name="x", url="https://yt.test/abc")
+
+        with pytest.raises(DownloadError, match="abc"):
+            provider.download(ref, tmp_path / "out")
+
+    def test_hls_only_format_raises_download_error(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, requests_mock
+    ):
+        provider = VideoProvider()
+        hls = {"format_id": "hls", "vcodec": "none", "acodec": "opus", "abr": 160,
+               "protocol": "m3u8_native", "url": "https://cdn.test/x.m3u8", "ext": "opus"}
+        monkeypatch.setattr(provider, "_resolve", lambda url: _full_info("abc", url, "x", [hls]))
+        ref = SoundRef(provider="video", provider_id="abc", name="x", url="https://yt.test/abc")
+
+        with pytest.raises(DownloadError):
+            provider.download(ref, tmp_path / "out")
+        assert not requests_mock.called
 
     def test_reresolves_rather_than_trusting_cached_download_url(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, requests_mock

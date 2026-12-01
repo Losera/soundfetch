@@ -166,7 +166,10 @@ class VideoProvider:
 
         audio_format = _pick_audio_format(full.get("formats") or [])
         if audio_format is None:
-            raise DownloadError(f"no audio-only stream for video {ref.provider_id}")
+            raise DownloadError(
+                f"no directly downloadable (HTTP/HTTPS) audio-only stream for video "
+                f"{ref.provider_id}"
+            )
 
         ext = sanitize_ext(audio_format.get("ext") or ref.file_format, "m4a")
         final_path = target or (dest_dir / f"{ref.provider_id}.{ext}")
@@ -237,12 +240,29 @@ def _is_safe_remote_url(url: str) -> bool:
 
 
 def _pick_audio_format(formats: list[dict]) -> dict | None:
+    """Best audio-only format that is a single plain HTTP(S) file.
+
+    Streaming manifests (HLS m3u8, DASH segments) and fragment-only formats
+    with no `url` can't be saved by stream_to_file, so they're excluded.
+    """
     audio_only = [
-        f for f in formats if f.get("vcodec") == "none" and f.get("acodec") not in (None, "none")
+        f
+        for f in formats
+        if f.get("vcodec") == "none"
+        and f.get("acodec") not in (None, "none")
+        and _is_direct_http(f)
     ]
     if not audio_only:
         return None
     return max(audio_only, key=lambda f: f.get("abr") or f.get("tbr") or 0)
+
+
+def _is_direct_http(fmt: dict) -> bool:
+    url = fmt.get("url")
+    if not url or urlparse(url).scheme not in ("http", "https"):
+        return False
+    protocol = fmt.get("protocol")
+    return protocol is None or protocol in ("http", "https")
 
 
 def _matches_license(license_str: str | None, code: str) -> bool:
