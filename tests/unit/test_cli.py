@@ -787,3 +787,150 @@ def test_lazy_package_raises_attribute_error_for_unknown_names():
 
     with pytest.raises(AttributeError, match="no_such_name"):
         soundfetch.no_such_name  # noqa: B018
+
+
+# ---------------------------------------------------------------------------
+# --json covers Click usage errors and `freesound auth` (SF-29)
+# ---------------------------------------------------------------------------
+
+
+def _json_usage_error(args: list[str]) -> dict:
+    result = CliRunner().invoke(main, args)
+    assert result.exit_code == 2, (result.stdout, result.stderr)
+    assert result.stderr == ""
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is False
+    assert set(payload["error"]) == {"type", "message"}
+    return payload["error"]
+
+
+@pytest.mark.parametrize(
+    "args, err_type, needle",
+    [
+        (["--json", "freesound", "search"], "MissingParameter", "Missing argument 'QUERY'"),
+        (["--json", "freesound", "search", "x", "--bogus"], "NoSuchOption", "--bogus"),
+        (["freesound", "search", "x", "--json", "--bogus"], "NoSuchOption", "--bogus"),
+        (["--json", "freesound", "search", "x", "--license", "nope"], "BadParameter", "--license"),
+        (["--json", "nosuch"], "UsageError", "No such command 'nosuch'"),
+        (["--json", "--bogus"], "NoSuchOption", "--bogus"),
+        (["--json"], "UsageError", "Missing command"),
+        (["mcp", "--json"], "NoSuchOption", "--json"),
+    ],
+)
+def test_json_mode_reports_usage_errors_as_json(args, err_type, needle):
+    error = _json_usage_error(args)
+
+    # Exact subclass names vary by Click version (8.5 adds NoSuchCommand).
+    import click
+
+    raised = getattr(click.exceptions, error["type"])
+    assert issubclass(raised, getattr(click.exceptions, err_type))
+    assert needle in error["message"]
+
+
+def test_usage_errors_without_json_are_unchanged():
+    result = CliRunner().invoke(main, ["freesound", "search"])
+
+    assert result.exit_code == 2
+    assert result.stdout == ""
+    assert result.stderr == (
+        "Usage: main freesound search [OPTIONS] QUERY\n"
+        "Try 'main freesound search --help' for help.\n\n"
+        "Error: Missing argument 'QUERY'.\n"
+    )
+
+
+def test_json_after_double_dash_is_not_json_mode():
+    result = CliRunner().invoke(main, ["nosuch", "--", "--json"])
+
+    assert result.exit_code == 2
+    assert result.stdout == ""
+    assert "No such command" in result.stderr
+
+
+class TestFreesoundAuthJson:
+    def _invoke(self, tmp_path, monkeypatch, args, *, flow=None):
+        from soundfetch.providers.freesound.auth import OAuthClient, Token
+
+        def default_flow(self, **kw):
+            print("Opening your browser to authorize soundfetch:")  # like the real flow
+            return Token("AT", "RT", time.time() + 86399)
+
+        monkeypatch.setenv("SOUNDFETCH_CONFIG_DIR", str(tmp_path))
+        monkeypatch.setattr(OAuthClient, "run_code_flow", flow or default_flow)
+        return CliRunner().invoke(main, args)
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            ["--json", "freesound", "auth", "--client-id", "c", "--client-secret", "s"],
+            ["freesound", "auth", "--client-id", "c", "--client-secret", "s", "--json"],
+        ],
+    )
+    def test_success_is_a_json_envelope(self, tmp_path, monkeypatch, args):
+        result = self._invoke(tmp_path, monkeypatch, args)
+
+        assert result.exit_code == 0, result.output
+        payload = json.loads(result.stdout)
+        assert payload["ok"] is True
+        assert payload["action"] == "authorize"
+        assert payload["token_path"] == str(tmp_path / "freesound.json")
+        assert 86000 <= payload["expires_in"] <= 86400
+        # The flow's progress chatter goes to stderr, not into the JSON.
+        assert "Opening your browser" in result.stderr
+
+    def test_refresh_success_is_a_json_envelope(self, tmp_path, monkeypatch):
+        from soundfetch.providers.freesound.auth import OAuthClient, Token
+
+        monkeypatch.setattr(
+            OAuthClient, "get_token", lambda self, **kw: Token("AT", "RT", time.time() + 100)
+        )
+        result = self._invoke(
+            tmp_path,
+            monkeypatch,
+            ["--json", "freesound", "auth", "--client-id", "c", "--client-secret", "s", "--refresh"],
+        )
+
+        assert result.exit_code == 0, result.output
+        payload = json.loads(result.stdout)
+        assert payload["ok"] is True
+        assert payload["action"] == "refresh"
+        assert payload["token_path"] == str(tmp_path / "freesound.json")
+
+    def test_auth_failure_is_a_json_error(self, tmp_path, monkeypatch):
+        from soundfetch.providers.freesound.auth import AuthError
+
+        def boom(self, **kw):
+            raise AuthError("authorization failed: access_denied")
+
+        result = self._invoke(
+            tmp_path,
+            monkeypatch,
+            ["--json", "freesound", "auth", "--client-id", "c", "--client-secret", "s"],
+            flow=boom,
+        )
+
+        assert result.exit_code == 1
+        assert json.loads(result.stdout) == {
+            "ok": False,
+            "error": {"type": "AuthError", "message": "authorization failed: access_denied"},
+        }
+
+    def test_missing_credentials_is_a_json_usage_error(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("FREESOUND_CLIENT_ID", raising=False)
+        monkeypatch.delenv("FREESOUND_CLIENT_SECRET", raising=False)
+        monkeypatch.chdir(tmp_path)  # no stray .env
+
+        error = _json_usage_error(["--json", "freesound", "auth"])
+
+        assert error["type"] == "UsageError"
+        assert "FREESOUND_CLIENT_ID" in error["message"]
+
+    def test_text_output_is_unchanged_without_json(self, tmp_path, monkeypatch):
+        result = self._invoke(
+            tmp_path, monkeypatch, ["freesound", "auth", "--client-id", "c", "--client-secret", "s"]
+        )
+
+        assert result.exit_code == 0
+        assert result.stdout.startswith("Opening your browser to authorize soundfetch:\n")
+        assert f"authorized; token cached at {tmp_path / 'freesound.json'}" in result.stdout
