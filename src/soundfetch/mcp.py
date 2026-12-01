@@ -176,6 +176,8 @@ def tool_search_sounds(
     from . import api
 
     try:
+        if max_results < 1:
+            raise ValueError(f"max_results must be at least 1, got {max_results}")
         manifest_path = (
             _confine_path(_workspace_root(), manifest, param="manifest")
             if manifest
@@ -356,12 +358,27 @@ def tool_check_provider_status(
         missing_hint = spec.status_missing_hint
         result_status: dict[str, dict[str, Any]] = {}
 
-        for key, present in raw_status.items():
+        # `*_expired` keys are inverted signals (True means "bad") that may
+        # share a label with their base key (e.g. Freesound's
+        # `oauth_token_expired` -> "oauth_token"). Merge them after the base
+        # keys so they refine the entry instead of overwriting it.
+        base_items = [(k, v) for k, v in raw_status.items() if not k.endswith("_expired")]
+        expired_items = [(k, v) for k, v in raw_status.items() if k.endswith("_expired")]
+
+        for key, present in base_items:
             label = labels.get(key, key)
             entry: dict[str, Any] = {"configured": bool(present)}
             if not present and key in missing_hint:
                 entry["hint"] = missing_hint[key]
             result_status[label] = entry
+
+        for key, expired in expired_items:
+            label = labels.get(key, key)
+            entry = result_status.setdefault(label, {"configured": not expired})
+            if expired:
+                entry["configured"] = False
+                if key in missing_hint:
+                    entry["hint"] = missing_hint[key]
 
         return {"ok": True, "provider": provider, "status": result_status}
     except Exception as exc:

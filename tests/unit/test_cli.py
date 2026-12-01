@@ -535,6 +535,120 @@ class TestFreesoundCli:
         assert result.exit_code != 0
         assert "QUERY or --manifest" in result.output
 
+    @pytest.mark.parametrize(
+        ("token", "expired", "expected"),
+        [
+            (True, False, {"configured": True, "expired": False}),
+            (
+                True,
+                True,
+                {
+                    "configured": False,
+                    "expired": True,
+                    "hint": SPECS["freesound"].status_missing_hint["oauth_token_expired"],
+                },
+            ),
+            (False, False, {"configured": False, "expired": False}),
+        ],
+        ids=["valid", "expired", "missing"],
+    )
+    def test_json_status_reports_oauth_token_configured_and_expired(
+        self, monkeypatch: pytest.MonkeyPatch, token, expired, expected
+    ):
+        # SF-16: `oauth_token_expired` must merge into, not replace, the
+        # `oauth_token` entry.
+        raw = {
+            "api_key": True,
+            "client_id": True,
+            "client_secret": True,
+            "oauth_token": token and not expired,
+            "oauth_token_expired": token and expired,
+        }
+
+        class StatusProvider(FakeProvider):
+            def status(self):
+                return dict(raw)
+
+        self._patch_spec(monkeypatch, StatusProvider())
+
+        result = CliRunner().invoke(main, ["freesound", "status", "--json"])
+
+        assert result.exit_code == 0, result.output
+        payload = json.loads(result.output)
+        assert payload["status"]["oauth_token"] == expected
+        assert payload["status"]["api_key"] == {"configured": True}
+
+    def _patch_failing_build(self, monkeypatch):
+        def build(**kw):
+            raise RuntimeError("FREESOUND_API_KEY is not set.")
+
+        original = SPECS["freesound"]
+        monkeypatch.setitem(cli_module.SPECS, "freesound", replace(original, build=build))
+
+    @pytest.mark.parametrize(
+        "args",
+        [["search", "x"], ["download", "x"], ["status"]],
+        ids=["search", "download", "status"],
+    )
+    def test_errors_without_json_exit_cleanly(self, tmp_path, monkeypatch, args):
+        # SF-08: no traceback; a Click "Error:" line and exit 1.
+        self._patch_failing_build(monkeypatch)
+        if args[0] != "status":
+            args = [*args, "-o", str(tmp_path / "out")]
+
+        result = CliRunner().invoke(main, ["freesound", *args])
+
+        assert result.exit_code == 1
+        assert isinstance(result.exception, SystemExit), result.exception
+        assert "Error: FREESOUND_API_KEY is not set." in result.output
+
+    def test_errors_in_json_mode_keep_json_shape(self, tmp_path, monkeypatch):
+        self._patch_failing_build(monkeypatch)
+
+        result = CliRunner().invoke(
+            main, ["freesound", "search", "x", "-o", str(tmp_path), "--json"]
+        )
+
+        assert result.exit_code == 1
+        assert json.loads(result.output) == {
+            "ok": False,
+            "error": {"type": "RuntimeError", "message": "FREESOUND_API_KEY is not set."},
+        }
+
+    @pytest.mark.parametrize("command", ["search", "download"])
+    @pytest.mark.parametrize("value", ["0", "-1"])
+    def test_non_positive_max_results_is_a_usage_error(
+        self, tmp_path, monkeypatch, command, value
+    ):
+        # SF-17
+        fake = FakeProvider()
+        self._patch_spec(monkeypatch, fake)
+
+        result = CliRunner().invoke(
+            main,
+            ["freesound", command, "x", "--max-results", value, "-o", str(tmp_path)],
+        )
+
+        assert result.exit_code == 2
+        assert "--max-results" in result.output
+        assert fake.search_calls == []
+
+
+def test_mcp_command_without_mcp_extra_is_a_clean_error(monkeypatch):
+    # SF-08: create_server() raises ImportError lazily, after the module import.
+    import soundfetch.mcp as mcp_module
+
+    def run():
+        raise ImportError("MCP server requires the 'mcp' package.")
+
+    monkeypatch.setattr(mcp_module, "run", run)
+
+    result = CliRunner().invoke(main, ["mcp"])
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit), result.exception
+    assert "soundfetch[mcp]" in result.output
+
 
 # ---------------------------------------------------------------------------
 # Video CLI

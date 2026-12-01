@@ -92,7 +92,7 @@ OPTION_DEFS: dict[str, dict[str, Any]] = {
     },
     "max_results": {
         "default": None,
-        "type": click.INT,
+        "type": click.IntRange(min=1),
         "help": "Stop after N results (default: all pages).",
     },
     "manifest": {
@@ -459,7 +459,7 @@ def _run_search(name: str, ctx: click.Context | None, **opts: Any) -> None:
     except Exception as exc:
         if json_mode:
             _json_error(exc)
-        raise
+        raise click.ClickException(str(exc)) from exc
 
     payload: dict[str, Any] = {
         "ok": True,
@@ -564,7 +564,7 @@ def _run_download(name: str, ctx: click.Context | None, **opts: Any) -> None:
     except Exception as exc:
         if json_mode:
             _json_error(exc)
-        raise
+        raise click.ClickException(str(exc)) from exc
 
     if json_mode:
         _emit_json(
@@ -612,29 +612,33 @@ def _run_status(name: str, ctx: click.Context | None, **opts: Any) -> None:
             lines: list[str] = []
             for key, present in provider.status().items():
                 label = spec.status_labels.get(key, key)
+                entry = status.setdefault(label, {})
                 if key.endswith("_expired"):
-                    # Inverted signal: True means "bad". Shown as `expired`.
-                    status[label] = {"expired": bool(present)}
+                    # Inverted signal: True means "bad". Shown as `expired`
+                    # and merged into the base key's entry (which may share
+                    # this label) rather than replacing it.
+                    entry["expired"] = bool(present)
                     if present:
+                        entry["configured"] = False
                         hint = spec.status_missing_hint.get(key)
                         if hint:
-                            status[label]["hint"] = hint
+                            entry["hint"] = hint
                         lines.append(f"{label}: expired" + (f" ({hint})" if hint else ""))
                     continue
-                status[label] = {"configured": bool(present)}
+                entry["configured"] = bool(present) and not entry.get("expired", False)
                 if present:
                     lines.append(f"{label}: configured")
                 else:
                     hint = spec.status_missing_hint.get(key)
                     if hint:
-                        status[label]["hint"] = hint
+                        entry["hint"] = hint
                     lines.append(f"{label}: missing" + (f" ({hint})" if hint else ""))
             payload = {"ok": True, "provider": name, "status": status}
             human = "\n".join(lines)
     except Exception as exc:
         if json_mode:
             _json_error(exc)
-        raise
+        raise click.ClickException(str(exc)) from exc
 
     if json_mode:
         _emit_json(payload)
@@ -842,7 +846,15 @@ def mcp() -> None:
             'the MCP server requires the "mcp" package — '
             'install it with `pip install "soundfetch[mcp]"`'
         ) from exc
-    run()
+    try:
+        run()
+    except ImportError as exc:
+        # create_server() imports the mcp SDK lazily, so a missing extra
+        # surfaces here rather than at module import.
+        raise click.ClickException(
+            'the MCP server requires the "mcp" package — '
+            'install it with `pip install "soundfetch[mcp]"`'
+        ) from exc
 
 
 # Register provider groups.
