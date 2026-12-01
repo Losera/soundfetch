@@ -66,8 +66,8 @@ __all__ = [
 # ---------------------------------------------------------------------------
 
 
-def _join(value: str | tuple[str, ...]) -> str:
-    return ",".join(value) if isinstance(value, tuple) else value
+def _join(value: str | tuple[str, ...] | list[str]) -> str:
+    return ",".join(value) if isinstance(value, (tuple, list)) else value
 
 
 def _resolve_provider(
@@ -87,13 +87,13 @@ def search(
     *,
     provider: str = "freesound",
     providers: dict[str, Provider] | None = None,
-    license: str | tuple[str, ...] | None = None,
+    license: str | tuple[str, ...] | list[str] | None = None,
     duration: str | None = None,
-    tag: str | tuple[str, ...] | None = None,
-    category: str | tuple[str, ...] | None = None,
-    source: str | tuple[str, ...] | None = None,
-    extension: str | tuple[str, ...] | None = None,
-    length: str | tuple[str, ...] | None = None,
+    tag: str | tuple[str, ...] | list[str] | None = None,
+    category: str | tuple[str, ...] | list[str] | None = None,
+    source: str | tuple[str, ...] | list[str] | None = None,
+    extension: str | tuple[str, ...] | list[str] | None = None,
+    length: str | tuple[str, ...] | list[str] | None = None,
     gen_ai: str | None = None,
     raw_filter: str | None = None,
     sort: str | None = None,
@@ -118,7 +118,12 @@ def search(
     ``provider_progress``, when supplied, receives provider-specific
     ``(completed, total)`` updates; providers that do not report progress
     may ignore it.
+
+    ``max_results`` must be ``None`` (no limit) or at least 1; anything
+    else raises ``ValueError`` before any provider request.
     """
+    if max_results is not None and max_results < 1:
+        raise ValueError(f"max_results must be at least 1, got {max_results}")
     filters: dict[str, str] = {}
     if license is not None:
         filters["license"] = _join(license)

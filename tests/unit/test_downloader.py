@@ -141,3 +141,168 @@ class TestStreamToFile:
 
         assert written == len(b"hello world")
         assert dest.read_bytes() == b"hello world"
+
+
+class TestCompletePartRangeNotSatisfiable:
+    """SF-03: a .part holding every byte must not fail with 416 forever."""
+
+    URL = "https://example.test/file"
+    DATA = b"0123456789"
+
+    def _serve(self, requests_mock, data: bytes):
+        calls: list[str | None] = []
+
+        def callback(request, context):
+            rng = request.headers.get("Range")
+            calls.append(rng)
+            if rng:
+                start = int(rng.split("=")[1].rstrip("-"))
+                if start >= len(data):
+                    context.status_code = 416
+                    context.headers["Content-Range"] = f"bytes */{len(data)}"
+                    return b"Range Not Satisfiable"
+                context.status_code = 206
+                return data[start:]
+            context.status_code = 200
+            return data
+
+        requests_mock.get(self.URL, content=callback)
+        return calls
+
+    def test_complete_part_is_finalized_on_416(
+        self, tmp_path: Path, session: requests.Session, requests_mock
+    ):
+        dest = tmp_path / "a.mp3"
+        part = dest.with_name(dest.name + ".part")
+        part.write_bytes(self.DATA)
+        calls = self._serve(requests_mock, self.DATA)
+
+        written = stream_to_file(
+            self.URL, dest, session=session,
+            checksum=hashlib.md5(self.DATA).hexdigest(),
+        )
+
+        assert written == len(self.DATA)
+        assert dest.read_bytes() == self.DATA
+        assert not part.exists()
+        assert calls == ["bytes=10-"]
+
+    def test_complete_part_without_checksum_is_finalized_on_416(
+        self, tmp_path: Path, session: requests.Session, requests_mock
+    ):
+        dest = tmp_path / "a.mp3"
+        part = dest.with_name(dest.name + ".part")
+        part.write_bytes(self.DATA)
+        self._serve(requests_mock, self.DATA)
+
+        assert stream_to_file(self.URL, dest, session=session) == len(self.DATA)
+        assert dest.read_bytes() == self.DATA
+        assert not part.exists()
+
+    def test_part_with_wrong_checksum_restarts_without_range(
+        self, tmp_path: Path, session: requests.Session, requests_mock
+    ):
+        dest = tmp_path / "a.mp3"
+        part = dest.with_name(dest.name + ".part")
+        part.write_bytes(b"XXXXXXXXXX")  # right size, wrong bytes
+        calls = self._serve(requests_mock, self.DATA)
+
+        written = stream_to_file(
+            self.URL, dest, session=session, attempts=1,
+            checksum=hashlib.md5(self.DATA).hexdigest(),
+        )
+
+        assert written == len(self.DATA)
+        assert dest.read_bytes() == self.DATA
+        assert not part.exists()
+        assert calls == ["bytes=10-", None]
+
+    def test_oversized_part_restarts_without_range(
+        self, tmp_path: Path, session: requests.Session, requests_mock
+    ):
+        dest = tmp_path / "a.mp3"
+        part = dest.with_name(dest.name + ".part")
+        part.write_bytes(b"stale partial from something longer")
+        calls = self._serve(requests_mock, self.DATA[:5])
+
+        written = stream_to_file(self.URL, dest, session=session, attempts=1)
+
+        assert written == 5
+        assert dest.read_bytes() == self.DATA[:5]
+        assert not part.exists()
+        assert calls == ["bytes=35-", None]
+
+    def test_416_restart_happens_only_once(
+        self, tmp_path: Path, session: requests.Session, requests_mock
+    ):
+        dest = tmp_path / "a.mp3"
+        part = dest.with_name(dest.name + ".part")
+        part.write_bytes(self.DATA)
+        requests_mock.get(
+            self.URL, status_code=416, headers={"Content-Range": "bytes */99"}
+        )
+
+        with pytest.raises(DownloadError):
+            stream_to_file(self.URL, dest, session=session, attempts=3)
+
+        assert requests_mock.call_count == 2
+        assert not dest.exists()
+
+
+class TestNonDownloadErrorsAreWrapped:
+    """SF-05: unrecoverable per-item failures must surface as DownloadError."""
+
+    URL = "https://example.test/file"
+
+    def test_oserror_on_replace_is_download_error(
+        self, tmp_path: Path, session: requests.Session, requests_mock,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        dest = tmp_path / "a.mp3"
+        requests_mock.get(self.URL, content=b"hello")
+        boom = OSError(28, "No space left on device")
+
+        def fail_replace(src, dst):
+            raise boom
+
+        monkeypatch.setattr("soundfetch.core.downloader.os.replace", fail_replace)
+
+        with pytest.raises(DownloadError) as caught:
+            stream_to_file(self.URL, dest, session=session)
+        assert caught.value.__cause__ is boom
+        # the completed partial is kept so a later run can finalize it
+        assert dest.with_name(dest.name + ".part").read_bytes() == b"hello"
+
+    def test_oserror_on_write_is_download_error(
+        self, tmp_path: Path, session: requests.Session, requests_mock
+    ):
+        dest = tmp_path / "a.mp3"
+        # A directory where the .part file should go makes open() fail.
+        dest.with_name(dest.name + ".part").mkdir()
+        requests_mock.get(self.URL, content=b"hello")
+
+        with pytest.raises(DownloadError) as caught:
+            stream_to_file(self.URL, dest, session=session)
+        assert isinstance(caught.value.__cause__, OSError)
+
+    def test_bad_content_length_is_download_error(
+        self, tmp_path: Path, session: requests.Session, requests_mock
+    ):
+        dest = tmp_path / "a.mp3"
+        requests_mock.get(
+            self.URL, content=b"hello", headers={"Content-Length": "not-a-number"}
+        )
+
+        with pytest.raises(DownloadError) as caught:
+            stream_to_file(self.URL, dest, session=session)
+        assert isinstance(caught.value.__cause__, ValueError)
+
+    def test_non_dict_json_error_body_is_download_error(
+        self, tmp_path: Path, session: requests.Session, requests_mock
+    ):
+        dest = tmp_path / "a.mp3"
+        requests_mock.get(self.URL, status_code=404, json=["nope"])
+
+        with pytest.raises(DownloadError) as caught:
+            stream_to_file(self.URL, dest, session=session)
+        assert "404" in str(caught.value)

@@ -6,8 +6,11 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import pytest
+import requests
 
 from soundfetch.core.model import SearchParams
+from soundfetch.core.net import HttpError
+from soundfetch.providers.archive import provider as archive_provider_module
 from soundfetch.providers.archive.filters import build_query
 from soundfetch.providers.archive.provider import METADATA_URL, SEARCH_URL, ArchiveProvider
 
@@ -282,6 +285,51 @@ class TestSearch:
                     RuntimeError("caller failed")
                 ),
             )
+
+    @pytest.mark.parametrize("workers", [1, 3])
+    @pytest.mark.parametrize(
+        "failure",
+        [HttpError(503, "unavailable", "https://archive.org/metadata/bad"),
+         requests.ConnectionError("reset")],
+        ids=["http-503", "connection-error"],
+    )
+    def test_failed_metadata_lookup_skips_only_that_item(
+        self, workers, failure, requests_mock, monkeypatch, caplog
+    ):
+        """SF-11: one failed /metadata/<id> call must not drop the whole page."""
+        provider = ArchiveProvider(metadata_workers=workers)
+        docs = [{"identifier": "good1"}, {"identifier": "bad"}, {"identifier": "good2"}]
+
+        def fake_get_json(session, url, **kwargs):
+            if url == SEARCH_URL:
+                return _search_payload(docs=docs)
+            if url.endswith("/bad"):
+                raise failure
+            return _metadata_payload([{"name": "a.mp3", "source": "original"}])
+
+        monkeypatch.setattr(archive_provider_module, "get_json", fake_get_json)
+        calls = []
+
+        with caplog.at_level("WARNING", logger=archive_provider_module.__name__):
+            page = provider.search(
+                SearchParams(query="x"),
+                progress=lambda completed, total: calls.append((completed, total)),
+            )
+
+        assert [r.provider_id for r in page.results] == ["good1", "good2"]
+        assert calls == [(1, 3), (2, 3), (3, 3)]
+        assert any("bad" in rec.getMessage() for rec in caplog.records)
+
+    def test_programming_errors_in_metadata_mapping_propagate(self, requests_mock, monkeypatch):
+        provider = ArchiveProvider(metadata_workers=1)
+        requests_mock.get(SEARCH_URL, json=_search_payload(docs=[{"identifier": "x"}]))
+
+        def broken(identifier):
+            raise KeyError("bug")
+
+        monkeypatch.setattr(provider, "_pick_audio_file", broken)
+        with pytest.raises(KeyError):
+            provider.search(SearchParams(query="x"))
 
 
 # ---------------------------------------------------------------------------

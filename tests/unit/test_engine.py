@@ -47,6 +47,24 @@ class TestSearchAll:
 
         assert [r.provider_id for r in refs] == ["1", "2", "3"]
 
+    @pytest.mark.parametrize("bad", [0, -1, -5])
+    def test_rejects_non_positive_max_results(self, bad):
+        """SF-17: a negative max_results used to slice results[:-1] silently."""
+        page1 = SearchPage(results=[make_ref("1"), make_ref("2")], total=2, has_more=False)
+        provider = FakeProvider(pages=[page1])
+
+        with pytest.raises(ValueError, match="max_results"):
+            search_all(provider, SearchParams(query="x", max_results=bad))
+        assert provider.search_calls == []
+
+    def test_max_results_none_is_unlimited(self):
+        page1 = SearchPage(results=[make_ref("1"), make_ref("2")], total=2, has_more=False)
+        provider = FakeProvider(pages=[page1])
+
+        refs = search_all(provider, SearchParams(query="x", max_results=None))
+
+        assert [r.provider_id for r in refs] == ["1", "2"]
+
     def test_on_page_callback_invoked_per_page(self):
         page1 = SearchPage(results=[make_ref("1")], total=2, has_more=True)
         page2 = SearchPage(results=[make_ref("2")], total=2, has_more=False)
@@ -164,6 +182,19 @@ class TestDownloadRefs:
         assert records[0]["status"] == "downloaded"
         assert records[0]["local_file"] == "rain.wav"
         assert (dest_dir / "rain.wav").exists()
+
+    def test_case_variant_names_get_distinct_files(self, tmp_path: Path):
+        """SF-21: on case-insensitive filesystems 'Rain.wav' and 'rain.wav' are
+        the same file, so the in-run collision check must ignore case."""
+        dest_dir = tmp_path / "out"
+        manifest = tmp_path / "manifest.jsonl"
+        provider = FakeProvider()
+        refs = [make_ref("1", name="Rain"), make_ref("2", name="rain")]
+
+        download_refs(provider, refs, dest_dir, manifest)
+
+        names = {r["provider_id"]: r["local_file"] for r in iter_latest(manifest)}
+        assert names == {"1": "Rain.wav", "2": "rain (1).wav"}
 
     def test_resume_skips_already_downloaded_existing_file(self, tmp_path: Path):
         dest_dir = tmp_path / "out"

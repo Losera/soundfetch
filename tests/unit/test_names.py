@@ -43,6 +43,16 @@ class TestUniquePath:
         result = unique_path(tmp_path, "piano", "mp3", taken={"piano.mp3"})
         assert result == tmp_path / "piano (1).mp3"
 
+    def test_taken_check_ignores_case(self, tmp_path: Path):
+        """SF-21: 'Rain.wav' and 'rain.wav' are one file on case-insensitive
+        filesystems, so a name planned this run blocks any case variant."""
+        result = unique_path(tmp_path, "rain", "wav", taken={"Rain.wav"})
+        assert result == tmp_path / "rain (1).wav"  # original casing kept
+
+    def test_taken_check_ignores_case_in_ext_and_counter(self, tmp_path: Path):
+        result = unique_path(tmp_path, "rain", "wav", taken={"RAIN.WAV", "Rain (1).Wav"})
+        assert result == tmp_path / "rain (2).wav"
+
     def test_skips_multiple_existing_collisions(self, tmp_path: Path):
         (tmp_path / "piano.mp3").write_text("x")
         (tmp_path / "piano (1).mp3").write_text("x")

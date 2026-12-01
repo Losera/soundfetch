@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 import requests
 
-from soundfetch.core.net import HttpError, RateLimitError, get_json, retry
+from soundfetch.core.net import HttpError, RateLimitError, get_json, parse_error, retry
 from soundfetch.core.net import _redact_url
 
 
@@ -90,6 +90,30 @@ class TestRetry:
         with pytest.raises(requests.ConnectionError):
             retry(fn, attempts=2)
 
+    def test_read_timeout_retries_then_succeeds(self):
+        """SF-07: timeouts are as transient as connection errors."""
+        calls = []
+
+        def fn():
+            calls.append(1)
+            if len(calls) < 3:
+                raise requests.ReadTimeout("read timed out")
+            return "ok"
+
+        assert retry(fn, attempts=5) == "ok"
+        assert len(calls) == 3
+
+    def test_timeout_raises_when_attempts_exhausted(self):
+        calls = []
+
+        def fn():
+            calls.append(1)
+            raise requests.Timeout("timed out")
+
+        with pytest.raises(requests.Timeout):
+            retry(fn, attempts=2)
+        assert len(calls) == 2
+
     def test_custom_retry_on_set(self):
         calls = []
 
@@ -119,6 +143,36 @@ class TestGetJson:
         with pytest.raises(HttpError) as excinfo:
             get_json(session, "https://example.test/thing")
         assert "nope" in str(excinfo.value)
+
+
+    def test_invalid_json_200_body_raises_http_error(
+        self, session: requests.Session, requests_mock
+    ):
+        """SF-07: a non-JSON 200 body must not escape as a bare ValueError."""
+        requests_mock.get("https://example.test/thing", text="<html>maintenance</html>")
+        with pytest.raises(HttpError) as excinfo:
+            get_json(session, "https://example.test/thing", attempts=1)
+        assert excinfo.value.status == 200
+        assert "invalid JSON" in str(excinfo.value)
+
+
+class TestParseError:
+    """SF-05: error bodies that are valid JSON but not objects."""
+
+    @pytest.mark.parametrize("body", [["nope"], None, "just a string", 42])
+    def test_non_dict_json_body(self, session: requests.Session, requests_mock, body):
+        requests_mock.get("https://example.test/thing", status_code=404, json=body)
+        exc = parse_error(session.get("https://example.test/thing"))
+        assert isinstance(exc, HttpError)
+        assert exc.status == 404
+
+    def test_dict_detail_still_used(self, session: requests.Session, requests_mock):
+        requests_mock.get(
+            "https://example.test/thing", status_code=429, json={"detail": "slow down"}
+        )
+        exc = parse_error(session.get("https://example.test/thing"))
+        assert isinstance(exc, RateLimitError)
+        assert exc.reason == "slow down"
 
 
 class TestRedactUrl:

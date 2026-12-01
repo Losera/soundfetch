@@ -353,3 +353,83 @@ class TestToolCheckProviderStatus:
 
         assert result["ok"] is True
         assert result["provider"] == "fake"
+
+
+class _StatusProvider(FakeProvider):
+    def __init__(self, status: dict[str, bool]):
+        super().__init__()
+        self._status = status
+
+    def status(self) -> dict[str, bool]:
+        return dict(self._status)
+
+
+def _freesound_specs(*, token: bool, expired: bool) -> dict:
+    from dataclasses import replace
+
+    from soundfetch.cli import SPECS
+
+    raw = {
+        "api_key": True,
+        "client_id": True,
+        "client_secret": True,
+        "oauth_token": token and not expired,
+        "oauth_token_expired": token and expired,
+    }
+    return {
+        "freesound": replace(
+            SPECS["freesound"], build=lambda **kw: _StatusProvider(raw)
+        )
+    }
+
+
+class TestFreesoundOAuthTokenStatus:
+    """SF-01: the `oauth_token_expired` entry must not clobber `oauth_token`."""
+
+    def test_valid_token_is_configured_without_hint(self):
+        result = tool_check_provider_status(
+            "freesound", specs=_freesound_specs(token=True, expired=False)
+        )
+        assert result["ok"] is True
+        assert result["status"]["oauth_token"] == {"configured": True}
+
+    def test_expired_token_is_not_configured_and_hints_refresh(self):
+        result = tool_check_provider_status(
+            "freesound", specs=_freesound_specs(token=True, expired=True)
+        )
+        entry = result["status"]["oauth_token"]
+        assert entry["configured"] is False
+        assert "expired" in entry["hint"]
+
+    def test_missing_token_is_not_configured(self):
+        result = tool_check_provider_status(
+            "freesound", specs=_freesound_specs(token=False, expired=False)
+        )
+        entry = result["status"]["oauth_token"]
+        assert entry["configured"] is False
+        assert "expired" not in entry.get("hint", "")
+
+    def test_label_set_and_other_entries_unchanged(self):
+        result = tool_check_provider_status(
+            "freesound", specs=_freesound_specs(token=True, expired=False)
+        )
+        assert set(result["status"]) == {
+            "api_key", "client_id", "client_secret", "oauth_token",
+        }
+        assert result["status"]["api_key"] == {"configured": True}
+
+
+class TestSearchMaxResultsValidation:
+    """SF-17: non-positive max_results is rejected with the tool error shape."""
+
+    @pytest.mark.parametrize("value", [0, -1])
+    def test_non_positive_max_results_is_rejected(self, value: int):
+        provider = FakeProvider()
+
+        result = tool_search_sounds(
+            "rain", provider="fake", max_results=value, providers={"fake": provider}
+        )
+
+        assert result["ok"] is False
+        assert "max_results" in result["error"]
+        assert provider.search_calls == []

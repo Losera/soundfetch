@@ -13,10 +13,21 @@ from typing import Any, Iterable, Iterator
 
 
 def append_record(path: Path, record: dict[str, Any]) -> None:
-    """Append one record as a JSON line (creating the file if needed)."""
+    """Append one record as a JSON line (creating the file if needed).
+
+    If a previous append was interrupted and left a last line without a
+    trailing newline, a newline is written first so the new record starts on
+    its own line; the torn fragment stays skipped by the readers.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a", encoding="utf-8") as fh:
-        fh.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
+    line = json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n"
+    with open(path, "a+b") as fh:
+        fh.seek(0, 2)
+        if fh.tell() > 0:
+            fh.seek(-1, 2)
+            if fh.read(1) != b"\n":
+                line = "\n" + line
+        fh.write(line.encode("utf-8"))
 
 
 def read_records(path: Path) -> list[dict[str, Any]]:

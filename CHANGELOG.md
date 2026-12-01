@@ -16,6 +16,27 @@ and machine-readable tool contracts.
   instead of dropping it.
 - The `auth` success message shows the seconds until the token expires,
   not a raw timestamp.
+- MCP `check_provider_status` reports the Freesound OAuth token correctly
+  (it showed a valid token as expired and an expired one as configured).
+- `soundfetch freesound status --json` includes `configured` for the token.
+- A complete `.part` file no longer fails with HTTP 416 forever: it is
+  finalized when its size or checksum matches, otherwise restarted.
+- Disk errors, bad `Content-Length` values, non-object JSON error bodies and
+  invalid JSON responses surface as `DownloadError`/`HttpError` instead of
+  escaping the engine.
+- Read timeouts are retried like connection errors.
+- A manifest append after a crash-torn line no longer loses the new record.
+- File names that differ only by case no longer collide on case-insensitive
+  filesystems.
+- CLI errors outside `--json` mode print a clean message instead of a
+  traceback; `soundfetch mcp` without the `mcp` extra says how to install it.
+- `max_results` below 1 is rejected (CLI, Python API, MCP and engine) instead
+  of silently dropping results.
+- `api.search` accepts lists as well as tuples for filter values.
+- Archive: one failed metadata lookup skips that item instead of failing the
+  whole search page.
+- Video: only direct HTTP(S) audio formats are picked; HLS/fragment-only
+  formats raise `DownloadError`.
 
 ### Removed
 

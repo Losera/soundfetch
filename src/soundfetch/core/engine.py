@@ -69,6 +69,10 @@ def search_all(
     rate-limiter to the provider so pagination honors the rate ceiling.
     ``provider_progress`` is forwarded unchanged on every page.
     """
+    if params.max_results is not None and params.max_results < 1:
+        raise ValueError(
+            f"max_results must be a positive integer or None (unlimited), got {params.max_results!r}"
+        )
     if pacing is not None:
         _attach_limiter(provider, pacing, 0.0)
     collected: list[SoundRef] = []
