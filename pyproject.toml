@@ -37,6 +37,7 @@ dev = [
     "mypy>=1.10",
     "pytest>=8",
     "requests-mock>=1.11",
+    "ruff>=0.4",
 ]
 video = [
     "yt-dlp>=2024.1",
@@ -80,3 +81,11 @@ testpaths = ["tests"]
 python_version = "3.10"
 check_untyped_defs = true
 ignore_missing_imports = true
+
+[tool.ruff]
+extend-exclude = ["freesound_download.py"]
+
+[tool.ruff.lint]
+# Minimal bug-catching set: syntax errors, invalid comparisons/statements,
+# undefined names, unused imports/variables, and redefinitions.
+select = ["E9", "F63", "F7", "F82", "F401", "F811", "F841"]

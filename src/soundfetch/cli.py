@@ -8,6 +8,7 @@ Provider imports stay inside the ``build`` callables so
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -198,11 +199,15 @@ def _build_openverse(**opts: Any):
 @click.option("--client-secret", "client_secret", default=None, envvar="FREESOUND_CLIENT_SECRET")
 @click.option("--redirect-uri", "redirect_uri", default="http://localhost:8765/callback", show_default=True)
 @click.option("--refresh", is_flag=True, help="Force token refresh (ignore cached token).")
+@click.option("--json", "json_mode", is_flag=True, help="Emit JSON on stdout.")
+@click.pass_context
 def freesound_auth(
+    ctx: click.Context,
     client_id: str | None,
     client_secret: str | None,
     redirect_uri: str,
     refresh: bool,
+    json_mode: bool,
 ) -> None:
     from .providers.freesound.auth import AuthError, OAuthClient, TokenStore, DEFAULT_CONFIG_DIR
 
@@ -214,15 +219,31 @@ def freesound_auth(
     config_dir = Path(os.environ.get("SOUNDFETCH_CONFIG_DIR", DEFAULT_CONFIG_DIR))
     store = TokenStore(config_dir / "freesound.json")
     client = OAuthClient(client_id, client_secret, redirect_uri=redirect_uri, store=store)
+    json_mode = json_mode or bool((ctx.find_root().obj or {}).get("json"))
     try:
-        if refresh:
+        if json_mode:
+            # The browser flow prints progress; keep stdout for the JSON.
+            with contextlib.redirect_stdout(sys.stderr):
+                token = client.get_token(refresh=True) if refresh else client.run_code_flow()
+        elif refresh:
             client.get_token(refresh=True)
             click.echo(f"token refreshed and cached at {store.path}")
         else:
             token = client.run_code_flow()
             click.echo(f"authorized; token cached at {store.path} (expires in ~{max(0, int(token.expires_at - time.time()))}s)")
     except AuthError as exc:
+        if json_mode:
+            _json_error(exc)
         raise click.ClickException(str(exc))
+    if json_mode:
+        _emit_json(
+            {
+                "ok": True,
+                "action": "refresh" if refresh else "authorize",
+                "token_path": str(store.path),
+                "expires_in": max(0, int(token.expires_at - time.time())),
+            }
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -378,21 +399,84 @@ def _emit_json(payload: dict[str, Any]) -> None:
     click.echo(json.dumps(payload, indent=2, default=str))
 
 
+def _error_payload(error_type: str, message: str) -> dict[str, Any]:
+    return {"ok": False, "error": {"type": error_type, "message": message}}
+
+
 def _json_error(exc: BaseException) -> None:
     """Emit a ``{"ok": false, "error": {...}}`` payload and exit nonzero."""
-    click.echo(
-        json.dumps(
-            {
-                "ok": False,
-                "error": {
-                    "type": type(exc).__name__,
-                    "message": str(exc),
-                },
-            },
-            indent=2,
-        )
-    )
+    click.echo(json.dumps(_error_payload(type(exc).__name__, str(exc)), indent=2))
     sys.exit(getattr(exc, "exit_code", 1))
+
+
+def _args_want_json(args: list[str]) -> bool:
+    """True when ``--json`` appears among *args* before any ``--`` separator.
+
+    Usage errors can fire before Click has parsed ``--json`` into a param
+    (or on a command that doesn't define it), so the raw tokens decide.
+    """
+    if "--" in args:
+        args = args[: args.index("--")]
+    return "--json" in args
+
+
+class _JsonUsageError(click.UsageError):
+    """A usage error that Click's standalone handler shows as the JSON envelope."""
+
+    def __init__(self, original: click.UsageError) -> None:
+        super().__init__(original.message, original.ctx)  # exit_code stays 2
+        self.original = original
+
+    def show(self, file: Any = None) -> None:
+        payload = _error_payload(type(self.original).__name__, self.original.format_message())
+        click.echo(json.dumps(payload, indent=2))
+
+
+# Click >= 8.2 raises this to print help for a bare group; keep that as help.
+_NO_ARGS_IS_HELP = getattr(click.exceptions, "NoArgsIsHelpError", ())
+
+
+class _JsonAwareGroup(click.Group):
+    """Root group: with ``--json``, Click usage errors become the JSON envelope.
+
+    Exit code stays 2; without ``--json`` Click's own text output is untouched.
+    """
+
+    _META_KEY = "soundfetch.json_args"
+
+    @staticmethod
+    def _convert(exc: click.UsageError, wants_json: bool) -> click.UsageError:
+        if not wants_json or isinstance(exc, (_JsonUsageError, _NO_ARGS_IS_HELP)):
+            return exc
+        return _JsonUsageError(exc)
+
+    def make_context(
+        self,
+        info_name: str | None,
+        args: list[str],
+        parent: click.Context | None = None,
+        **extra: Any,
+    ) -> click.Context:
+        wants_json = _args_want_json(list(args))
+        try:
+            ctx = super().make_context(info_name, args, parent=parent, **extra)
+        except click.UsageError as exc:
+            converted = self._convert(exc, wants_json)
+            if converted is exc:
+                raise
+            raise converted from exc
+        ctx.meta[self._META_KEY] = wants_json
+        return ctx
+
+    def invoke(self, ctx: click.Context) -> Any:
+        try:
+            return super().invoke(ctx)
+        except click.UsageError as exc:
+            wants_json = bool(ctx.meta.get(self._META_KEY)) or bool((ctx.obj or {}).get("json"))
+            converted = self._convert(exc, wants_json)
+            if converted is exc:
+                raise
+            raise converted from exc
 
 
 def _search_extra(spec: ProviderSpec, opts: dict[str, Any]) -> dict[str, Any]:
@@ -719,7 +803,7 @@ def _load_dotenv() -> None:
         pass
 
 
-@click.group(context_settings=CONTEXT_SETTINGS)
+@click.group(cls=_JsonAwareGroup, context_settings=CONTEXT_SETTINGS)
 @click.version_option(version=__version__)
 @click.option("--verbose", is_flag=True, help="Debug logging.")
 @click.option("--json", "json_mode", is_flag=True, help="Emit JSON on stdout.")

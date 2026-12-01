@@ -271,4 +271,6 @@ def _matches_license(license_str: str | None, code: str) -> bool:
     everything else) is checked. Any other code is treated as unfiltered."""
     if code != "cc-by":
         return True
-    return bool(license_str) and "creative commons" in license_str.lower()
+    if not license_str:
+        return False
+    return "creative commons" in license_str.lower()
