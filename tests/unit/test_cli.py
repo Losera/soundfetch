@@ -650,6 +650,20 @@ def test_mcp_command_without_mcp_extra_is_a_clean_error(monkeypatch):
     assert "soundfetch[mcp]" in result.output
 
 
+def test_mcp_command_does_not_mask_unrelated_import_errors(monkeypatch):
+    import soundfetch.mcp as mcp_module
+
+    def run():
+        raise ImportError("cannot import name 'thing' from 'somewhere'")
+
+    monkeypatch.setattr(mcp_module, "run", run)
+
+    result = CliRunner().invoke(main, ["mcp"])
+
+    assert isinstance(result.exception, ImportError)
+    assert "somewhere" in str(result.exception)
+
+
 # ---------------------------------------------------------------------------
 # Video CLI
 # ---------------------------------------------------------------------------

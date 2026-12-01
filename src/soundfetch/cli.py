@@ -846,11 +846,16 @@ def mcp() -> None:
             'the MCP server requires the "mcp" package — '
             'install it with `pip install "soundfetch[mcp]"`'
         ) from exc
+    from .mcp import MCP_SDK_MISSING
+
     try:
         run()
     except ImportError as exc:
         # create_server() imports the mcp SDK lazily, so a missing extra
-        # surfaces here rather than at module import.
+        # surfaces here rather than at module import. Any other ImportError
+        # is a real bug and must keep its traceback.
+        if not str(exc).startswith(MCP_SDK_MISSING):
+            raise
         raise click.ClickException(
             'the MCP server requires the "mcp" package — '
             'install it with `pip install "soundfetch[mcp]"`'

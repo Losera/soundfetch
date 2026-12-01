@@ -420,6 +420,9 @@ def tool_list_sources(
 # ---------------------------------------------------------------------------
 
 
+MCP_SDK_MISSING = "MCP server requires the 'mcp' package."
+
+
 def create_server(
     providers: dict | None = None,
     specs: dict | None = None,
@@ -436,7 +439,7 @@ def create_server(
             from mcp.server.fastmcp import FastMCP as MCPServer  # mcp SDK v1
         except ImportError:
             raise ImportError(
-                "MCP server requires the 'mcp' package. "
+                MCP_SDK_MISSING + " "
                 'Install it with: pip install "soundfetch[mcp]"'
             ) from None
 
