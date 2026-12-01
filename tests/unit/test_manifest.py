@@ -33,6 +33,32 @@ def test_read_records_tolerates_torn_last_line(tmp_path: Path):
     assert records[0]["provider_id"] == "1"
 
 
+def test_append_after_torn_last_line_preserves_new_record(tmp_path: Path):
+    """SF-06: a crash mid-append leaves a last line without a trailing newline.
+
+    The next append must start on its own line so the new record survives;
+    the torn fragment itself stays skipped as corrupt.
+    """
+    manifest = tmp_path / "manifest.jsonl"
+    append_record(manifest, {"provider": "fake", "provider_id": "1", "status": "listed"})
+    with open(manifest, "a", encoding="utf-8") as fh:
+        fh.write('{"provider": "fake", "provider_id": "2", "stat')  # torn, no newline
+
+    append_record(manifest, {"provider": "fake", "provider_id": "3", "status": "listed"})
+
+    assert [r["provider_id"] for r in read_records(manifest)] == ["1", "3"]
+    assert [r["provider_id"] for r in iter_latest(manifest)] == ["1", "3"]
+    assert manifest.read_bytes().endswith(b"\n")
+
+
+def test_append_to_empty_file_adds_no_leading_newline(tmp_path: Path):
+    manifest = tmp_path / "manifest.jsonl"
+    manifest.write_bytes(b"")
+    append_record(manifest, {"provider": "fake", "provider_id": "1"})
+    assert not manifest.read_bytes().startswith(b"\n")
+    assert manifest.read_bytes().count(b"\n") == 1
+
+
 def test_read_records_skips_blank_lines(tmp_path: Path):
     manifest = tmp_path / "manifest.jsonl"
     manifest.write_text('{"provider": "fake", "provider_id": "1"}\n\n\n', encoding="utf-8")
