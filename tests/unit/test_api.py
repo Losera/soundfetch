@@ -69,6 +69,28 @@ class TestSearch:
         params = fake.search_params[0]
         assert params.filters["license"] == "cc0,cc-by"
 
+    def test_list_filters_join_like_tuples(self):
+        # SF-18: lists behave like tuples for multi-valued filters.
+        page = SearchPage(results=[], total=0, has_more=False)
+        fake = FakeProvider(pages=[page])
+        search(
+            "rain",
+            providers={"freesound": fake},
+            license=["cc0", "cc-by"],
+            tag=["a", "b"],
+        )
+        params = fake.search_params[0]
+        assert params.filters["license"] == "cc0,cc-by"
+        assert params.filters["tag"] == "a,b"
+
+    @pytest.mark.parametrize("value", [0, -1])
+    def test_non_positive_max_results_is_rejected(self, value: int):
+        # SF-17: validated at the API boundary, before any provider call.
+        fake = FakeProvider()
+        with pytest.raises(ValueError, match="max_results"):
+            search("rain", providers={"freesound": fake}, max_results=value)
+        assert fake.search_calls == []
+
     def test_on_page_callback_called(self):
         page = SearchPage(results=[make_ref("1")], total=1, has_more=False)
         fake = FakeProvider(pages=[page])
