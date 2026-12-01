@@ -14,7 +14,6 @@ import json
 import os
 import secrets
 import socket
-import threading
 import time
 import webbrowser
 from dataclasses import dataclass
@@ -135,6 +134,8 @@ class OAuthClient:
             "state": state,
         }
         req = requests.Request("GET", AUTHORIZE_URL, params=params).prepare()
+        if req.url is None:  # prepare() always sets a URL when one is given
+            raise RuntimeError("failed to build Freesound authorize URL")
         return req.url
 
     def get_token(self, *, refresh: bool = False) -> Token:

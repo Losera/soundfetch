@@ -7,12 +7,11 @@ webdataset/soundfile optional deps are installed (see the `export` CI job).
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
 
-from soundfetch.core.manifest import append_record, iter_latest
+from soundfetch.core.manifest import append_record
 from soundfetch.export import _sample_key, _select_downloaded, export_attribution
 
 

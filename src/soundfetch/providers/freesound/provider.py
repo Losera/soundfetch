@@ -58,7 +58,7 @@ class FreesoundProvider:
         self.session = session or requests.Session()
         # RateLimiter attached by core.engine once pacing is configured.
         self.rate_limiter = None
-        self._token = None
+        self._token: str | None = None
         self._token_error: AuthError | None = None
         self._token_lock = threading.Lock()
         self._oauth: OAuthClient | None = None
@@ -162,6 +162,7 @@ class FreesoundProvider:
         preview_url = previews.get(
             PREVIEW_KEYS.get((self.preview_quality, self.preview_format), "preview-hq-mp3")
         )
+        file_format: str | None
         if self.mode == "preview":
             file_format = self.preview_format
             checksum = None
