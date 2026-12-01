@@ -273,3 +273,47 @@ def test_callback_page_escapes_error_text():
     assert "html" in out
     assert "<script>" not in out["html"]
     assert "&lt;script&gt;" in out["html"]
+
+
+class _ImmediateCallbackBrowser(FakeFreesound):
+    """A browser whose redirect hits the callback server synchronously, with no retries.
+
+    A refused connection means the server was not yet listening when the
+    browser was opened. The fallback retrying GET keeps the flow from hanging,
+    so the test fails on the assertion instead of the 300s timeout.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.refused = False
+
+    def open(self, url: str) -> bool:
+        q = {k: v[0] for k, v in parse_qs(urlparse(url).query).items()}
+        self.challenge = q["code_challenge"]
+        back = urlencode({"code": "AUTHCODE", "state": q["state"]})
+        target = urlparse(q["redirect_uri"] + "?" + back)
+        try:
+            sock = socket.create_connection((target.hostname, target.port), timeout=2)
+        except OSError:
+            self.refused = True
+            threading.Thread(target=_get, args=(target.geturl(), {}), daemon=True).start()
+            return True
+        request = f"GET {target.path}?{target.query} HTTP/1.0\r\nHost: localhost\r\n\r\n"
+        sock.sendall(request.encode())
+
+        def drain() -> None:
+            with sock:
+                sock.recv(65536)
+
+        threading.Thread(target=drain, daemon=True).start()
+        return True
+
+
+def test_callback_arriving_immediately_on_browser_open_is_handled(tmp_path, monkeypatch):
+    f = _ImmediateCallbackBrowser()
+    monkeypatch.setattr(auth_mod.webbrowser, "open", f.open)
+
+    token = _client(tmp_path, f).run_code_flow()
+
+    assert f.refused is False, "callback server was not listening when the browser opened"
+    assert token.access_token == "AT"

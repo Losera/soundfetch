@@ -6,7 +6,6 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import pytest
-import requests
 
 from soundfetch.core.model import SearchParams
 from soundfetch.providers.freesound.filters import build_filter

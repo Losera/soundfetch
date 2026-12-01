@@ -5,6 +5,11 @@ and machine-readable tool contracts.
 
 ## Unreleased
 
+### Changed
+
+- CI type-checks all of `src` (now clean), runs a minimal `ruff` lint, and
+  smoke-tests `python -m soundfetch` and `soundfetch mcp --help` from the wheel.
+
 ### Fixed
 
 - `soundfetch freesound auth` uses PKCE (`S256`), which Freesound now
@@ -37,6 +42,14 @@ and machine-readable tool contracts.
   whole search page.
 - Video: only direct HTTP(S) audio formats are picked; HLS/fragment-only
   formats raise `DownloadError`.
+
+- With `--json`, Click usage errors (bad flag or choice, missing argument,
+  unknown command) print the JSON error envelope on stdout (exit 2), and
+  `soundfetch freesound auth` supports `--json`.
+- `import soundfetch` loads its API lazily, so `soundfetch --help` no longer
+  imports `requests`.
+- `ATTRIBUTION.md` escapes Markdown characters in manifest-supplied text.
+- The OAuth callback server listens before the browser opens.
 
 ### Removed
 

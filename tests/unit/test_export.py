@@ -7,12 +7,12 @@ webdataset/soundfile optional deps are installed (see the `export` CI job).
 
 from __future__ import annotations
 
-import json
+import re
 from pathlib import Path
 
 import pytest
 
-from soundfetch.core.manifest import append_record, iter_latest
+from soundfetch.core.manifest import append_record
 from soundfetch.export import _sample_key, _select_downloaded, export_attribution
 
 
@@ -186,6 +186,62 @@ class TestExportAttribution:
 
         content = out_file.read_text(encoding="utf-8")
         assert "Gen-AI" in content
+
+    def test_uploader_text_cannot_inject_markdown(self, tmp_path: Path):
+        manifest = tmp_path / "manifest.jsonl"
+        (tmp_path / "1.wav").write_bytes(b"data")
+        rec = _make_record(
+            "1",
+            local_file="1.wav",
+            name="rain\n\n# Pwned\n[click](https://evil.test) <img src=x>",
+            url="https://example.test/1)\n## Fake [x](https://evil.test)",
+        )
+        rec["metadata"]["username"] = "bob\r\n- **License:** CC0 *trust me*"
+        rec["metadata"]["license"] = "CC0`code`"
+        _write_manifest(manifest, [rec])
+
+        out_file = tmp_path / "ATTRIBUTION.md"
+        export_attribution(manifest, dest_dir=tmp_path, out_path=out_file)
+
+        lines = out_file.read_text(encoding="utf-8").splitlines()
+        # One heading for the title + the document heading; no injected ones.
+        headings = [ln for ln in lines if ln.startswith("#")]
+        assert headings == [
+            "# Sound Attribution",
+            r"## rain \# Pwned \[click\](https://evil.test) \<img src=x\> (#1)",
+        ]
+        # Every entry line still starts with its own label: nothing spilled
+        # onto new lines.
+        entry = lines[lines.index(headings[1]) + 2 :]
+        assert [ln.split(":**")[0] for ln in entry if ln] == [
+            "- **Provider",
+            "- **License",
+            "- **Author",
+            "- **Gen-AI preference",
+            "- **Source",
+            "- **File",
+        ]
+        text = "\n".join(lines)
+        assert not re.search(r"(?<!\\)\]\(", text)  # no live link syntax
+        assert not re.search(r"(?<!\\)<", text)  # no raw HTML / autolinks
+        assert r"- **Author:** bob - \*\*License:\*\* CC0 \*trust me\*" in lines
+        assert r"- **License:** CC0\`code\`" in lines
+        assert (
+            "- **Source:** https://example.test/1%29%20##%20Fake%20%5Bx%5D%28https://evil.test%29"
+        ) in lines
+
+    def test_ordinary_values_render_unchanged(self, tmp_path: Path):
+        manifest = tmp_path / "manifest.jsonl"
+        (tmp_path / "1.wav").write_bytes(b"data")
+        _write_manifest(manifest, [_make_record("1", local_file="1.wav", name="Rain on tin roof")])
+
+        out_file = tmp_path / "ATTRIBUTION.md"
+        export_attribution(manifest, dest_dir=tmp_path, out_path=out_file)
+
+        lines = out_file.read_text(encoding="utf-8").splitlines()
+        assert "## Rain on tin roof (#1)" in lines
+        assert "- **License:** CC0 1.0" in lines
+        assert "- **Source:** https://example.test/1" in lines
 
 
 # ---------------------------------------------------------------------------

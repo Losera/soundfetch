@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import datetime
 import hashlib
+import re
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +52,23 @@ __all__ = ["to_webdataset", "export_attribution"]
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+# Characters that can start links, images, autolinks/raw HTML, emphasis,
+# code spans, tables or (closing) heading sequences in CommonMark/GFM.
+_MD_SPECIAL = re.compile(r"([\\`*_\[\]<>~|#])")
+_URL_UNSAFE = {c: f"%{ord(c):02X}" for c in "<>[]()`*|\\"}
+
+
+def _md_text(value: Any) -> str:
+    """Render uploader-supplied *value* as inert single-line Markdown text."""
+    return _MD_SPECIAL.sub(r"\\\1", " ".join(str(value).split()))
+
+
+def _md_url(value: Any) -> str:
+    """Render *value* as a single-line bare URL that cannot open link syntax."""
+    url = "%20".join(str(value).split())
+    return "".join(_URL_UNSAFE.get(c, c) for c in url)
+
 
 def _select_downloaded(
     manifest: str | Path,
@@ -276,14 +294,17 @@ def export_attribution(
     ]
 
     for rec in records:
-        lines.append(f"## {rec.get('name', 'Untitled')} (#{rec.get('provider_id', '?')})")
+        # Every field below is provider/uploader-supplied: escape it so a
+        # crafted title or username cannot inject headings, links or HTML.
+        name = _md_text(rec.get("name", "Untitled"))
+        lines.append(f"## {name} (#{_md_text(rec.get('provider_id', '?'))})")
         lines.append("")
-        lines.append(f"- **Provider:** {rec.get('provider', '?')}")
-        lines.append(f"- **License:** {rec['license_text'] or 'not specified'}")
-        lines.append(f"- **Author:** {rec['author'] or 'not specified'}")
-        lines.append(f"- **Gen-AI preference:** {rec['gen_ai'] or 'not specified'}")
-        lines.append(f"- **Source:** {rec.get('url', '?')}")
-        lines.append(f"- **File:** {rec.get('local_file', '?')}")
+        lines.append(f"- **Provider:** {_md_text(rec.get('provider', '?'))}")
+        lines.append(f"- **License:** {_md_text(rec['license_text'] or 'not specified')}")
+        lines.append(f"- **Author:** {_md_text(rec['author'] or 'not specified')}")
+        lines.append(f"- **Gen-AI preference:** {_md_text(rec['gen_ai'] or 'not specified')}")
+        lines.append(f"- **Source:** {_md_url(rec.get('url', '?'))}")
+        lines.append(f"- **File:** {_md_text(rec.get('local_file', '?'))}")
         lines.append("")
 
     out_path.parent.mkdir(parents=True, exist_ok=True)

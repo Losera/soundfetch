@@ -6,7 +6,6 @@ from pathlib import Path
 
 import pytest
 
-import soundfetch.api as api
 from soundfetch.api import (
     download,
     refs_from_manifest,
