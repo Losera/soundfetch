@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import sys
+import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -210,16 +211,6 @@ def freesound_auth(
             "FREESOUND_CLIENT_ID and FREESOUND_CLIENT_SECRET are required. "
             "Set them as env vars, in .env, or via --client-id/--client-secret."
         )
-    api_key = os.environ.get("FREESOUND_API_KEY")
-    if api_key and client_secret == api_key:
-        click.echo(
-            click.style(
-                "warning: FREESOUND_CLIENT_SECRET looks identical to FREESOUND_API_KEY. "
-                "These are different credentials — the secret is the OAuth app secret from "
-                "https://freesound.org/apiv2/apps/ (not your API key).",
-                fg="yellow",
-            )
-        )
     config_dir = Path(os.environ.get("SOUNDFETCH_CONFIG_DIR", DEFAULT_CONFIG_DIR))
     store = TokenStore(config_dir / "freesound.json")
     client = OAuthClient(client_id, client_secret, redirect_uri=redirect_uri, store=store)
@@ -229,7 +220,7 @@ def freesound_auth(
             click.echo(f"token refreshed and cached at {store.path}")
         else:
             token = client.run_code_flow()
-            click.echo(f"authorized; token cached at {store.path} (expires in ~{int(token.expires_at)}s)")
+            click.echo(f"authorized; token cached at {store.path} (expires in ~{max(0, int(token.expires_at - time.time()))}s)")
     except AuthError as exc:
         raise click.ClickException(str(exc))
 

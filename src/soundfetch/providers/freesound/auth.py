@@ -7,8 +7,12 @@ refreshes when expired.
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import html
 import json
 import os
+import secrets
 import socket
 import threading
 import time
@@ -32,11 +36,11 @@ class Token:
     scope: str = ""
 
     @classmethod
-    def from_response(cls, payload: dict) -> "Token":
+    def from_response(cls, payload: dict, *, previous_refresh: str | None = None) -> "Token":
         expires_in = int(payload.get("expires_in", 86399))
         return cls(
             access_token=payload["access_token"],
-            refresh_token=payload.get("refresh_token"),
+            refresh_token=payload.get("refresh_token") or previous_refresh,
             expires_at=time.time() + expires_in,
             scope=payload.get("scope", ""),
         )
@@ -48,6 +52,14 @@ class Token:
 
 class AuthError(Exception):
     """OAuth2 flow failed."""
+
+
+def _pkce_pair() -> tuple[str, str]:
+    """RFC 7636 S256: (code_verifier, code_challenge). 86-char verifier, within 43..128."""
+    verifier = secrets.token_urlsafe(64)
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    return verifier, challenge
 
 
 class TokenStore:
@@ -112,19 +124,23 @@ class OAuthClient:
             Path(os.environ.get("SOUNDFETCH_CONFIG_DIR", DEFAULT_CONFIG_DIR)) / "freesound.json"
         )
 
-    def authorize_url(self) -> str:
+    def authorize_url(self, *, code_challenge: str, state: str) -> str:
+        """Authorize URL with an S256 PKCE challenge and CSRF `state` (both required by Freesound)."""
         params = {
             "client_id": self.client_id,
             "response_type": "code",
             "redirect_uri": self.redirect_uri,
+            "code_challenge": code_challenge,
+            "code_challenge_method": "S256",
+            "state": state,
         }
         req = requests.Request("GET", AUTHORIZE_URL, params=params).prepare()
         return req.url
 
     def get_token(self, *, refresh: bool = False) -> Token:
         """Return a valid token, refreshing if needed or forced."""
-        token = None if refresh else self.store.load()
-        if token and not token.expired:
+        token = self.store.load()
+        if token and not token.expired and not refresh:
             return token
         if token and token.refresh_token:
             return self._exchange_refresh(token.refresh_token)
@@ -142,13 +158,15 @@ class OAuthClient:
         resp = self.session.post(TOKEN_URL, data=data, timeout=30)
         if resp.status_code != 200:
             raise AuthError(f"token refresh failed: HTTP {resp.status_code} {resp.text[:200]}")
-        token = Token.from_response(resp.json())
+        token = Token.from_response(resp.json(), previous_refresh=refresh_token)
         self.store.save(token)
         return token
 
     def run_code_flow(self, *, force: bool = False) -> Token:
         """Open the browser, catch the callback, exchange the code, cache the token."""
-        url = self.authorize_url()
+        verifier, challenge = _pkce_pair()
+        state = secrets.token_urlsafe(32)
+        url = self.authorize_url(code_challenge=challenge, state=state)
         print(f"Opening your browser to authorize soundfetch:\n{url}")
         print(f"(waiting for callback at {self.redirect_uri})")
         try:
@@ -156,9 +174,18 @@ class OAuthClient:
         except Exception:
             print("Could not open a browser automatically — open the URL above manually.")
 
-        code = _wait_for_code(self.redirect_uri)
-        if code.startswith("error"):
-            raise AuthError(f"authorization failed: {code}")
+        result = _wait_for_code(self.redirect_uri)
+        # Freesound docs: check `state` before acting on anything else in the callback.
+        if not secrets.compare_digest(result.get("state", ""), state):
+            raise AuthError(
+                "authorization failed: callback `state` missing or mismatched; "
+                "re-run `soundfetch freesound auth`"
+            )
+        if "error" in result:
+            detail = result.get("error_description")
+            msg = f"authorization failed: {result['error']}"
+            raise AuthError(f"{msg} ({detail})" if detail else msg)
+        code = result["code"]
 
         data = {
             "client_id": self.client_id,
@@ -166,6 +193,7 @@ class OAuthClient:
             "grant_type": "authorization_code",
             "code": code,
             "redirect_uri": self.redirect_uri,
+            "code_verifier": verifier,
         }
         resp = self.session.post(TOKEN_URL, data=data, timeout=30)
         if resp.status_code != 200:
@@ -175,30 +203,28 @@ class OAuthClient:
         return token
 
 
-def _wait_for_code(redirect_uri: str, timeout: float = 300.0) -> str:
-    """Run a tiny localhost HTTP server and return the `code` query param."""
+def _wait_for_code(redirect_uri: str, timeout: float = 300.0) -> dict[str, str]:
+    """Run a tiny localhost HTTP server; return the callback's code/state or error params."""
     from urllib.parse import parse_qs, urlparse
 
     import http.server
     import socketserver
 
     class Handler(http.server.BaseHTTPRequestHandler):
-        result: str = ""
+        result: dict[str, str] = {}
 
         def do_GET(self) -> None:  # noqa: N802
-            parsed = parse_qs(urlparse(self.path).query)
-            if "code" in parsed:
-                Handler.result = parsed["code"][0]
-            elif "error" in parsed:
-                Handler.result = f"error:{parsed['error'][0]}"
+            parsed = {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()}
+            if "code" in parsed or "error" in parsed:
+                Handler.result = parsed
             self.send_response(200)
-            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Type", "text/html; charset=utf-8")
             self.end_headers()
-            message = (
-                "Authorization complete. You can close this tab."
-                if not Handler.result.startswith("error")
-                else f"Authorization failed: {Handler.result}"
-            )
+            if "error" in Handler.result:
+                detail = Handler.result.get("error_description", Handler.result["error"])
+                message = f"Authorization failed: {html.escape(detail)}"
+            else:
+                message = "Authorization complete. You can close this tab."
             self.wfile.write(f"<html><body>{message}</body></html>".encode())
 
         def log_message(self, *args) -> None:  # silence

@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -587,3 +588,33 @@ class TestVideoCli:
         result = CliRunner().invoke(main, ["video", "status"])
         assert result.exit_code == 0
         assert "yt_dlp:" in result.output
+
+
+class TestFreesoundAuthCommand:
+    def _invoke(self, tmp_path, monkeypatch, *, secret: str = "secret"):
+        from soundfetch.providers.freesound.auth import OAuthClient, Token
+
+        monkeypatch.setenv("SOUNDFETCH_CONFIG_DIR", str(tmp_path))
+        monkeypatch.setattr(
+            OAuthClient, "run_code_flow", lambda self, **kw: Token("AT", "RT", time.time() + 86399)
+        )
+        return CliRunner().invoke(
+            main, ["freesound", "auth", "--client-id", "cid", "--client-secret", secret]
+        )
+
+    def test_expiry_message_is_relative_seconds(self, tmp_path, monkeypatch):
+        result = self._invoke(tmp_path, monkeypatch)
+
+        assert result.exit_code == 0, result.output
+        seconds = int(result.output.split("expires in ~")[1].split("s")[0])
+        assert 86000 <= seconds <= 86400
+
+    def test_no_warning_when_secret_equals_api_key(self, tmp_path, monkeypatch):
+        # Freesound documents a single "Client secret/Api key" value (issue #30).
+        monkeypatch.setenv("FREESOUND_API_KEY", "same")
+
+        result = self._invoke(tmp_path, monkeypatch, secret="same")
+
+        assert result.exit_code == 0, result.output
+        assert "FREESOUND_CLIENT_SECRET looks identical" not in result.output
+        assert not result.output.startswith("warning")
