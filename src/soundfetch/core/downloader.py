@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import re
 import time
 from pathlib import Path
 
@@ -53,7 +54,42 @@ def stream_to_file(
 
     ``limiter`` is a ``core.pacing.RateLimiter``; when given, one token is
     consumed before the request so downloads share the provider's bucket.
+
+    Every unrecoverable failure (HTTP, network, local I/O, malformed
+    response headers) surfaces as ``DownloadError`` so the engine can
+    checkpoint it per item.
     """
+    try:
+        return _stream_to_file(
+            url,
+            dest,
+            session=session,
+            headers=headers,
+            checksum=checksum,
+            attempts=attempts,
+            reporthook=reporthook,
+            limiter=limiter,
+        )
+    except (OSError, ValueError) as exc:
+        # requests' own exceptions are OSError subclasses but are already
+        # converted inside; what reaches here is local I/O (disk full,
+        # permissions) or a malformed response header.
+        raise DownloadError(
+            f"download of {dest.name} failed: {type(exc).__name__}: {exc}"
+        ) from exc
+
+
+def _stream_to_file(
+    url: str,
+    dest: Path,
+    *,
+    session: requests.Session | None,
+    headers: dict | None,
+    checksum: str | None,
+    attempts: int,
+    reporthook,
+    limiter,
+) -> int:
     if limiter is not None:
         limiter.acquire()
     session = session or requests.Session()
@@ -67,12 +103,29 @@ def stream_to_file(
             log.info("resuming %s from %d bytes", dest.name, resumed)
 
     last_exc: Exception | None = None
+    restarted_after_416 = False
     for attempt in range(attempts):
         range_header = {"Range": f"bytes={resumed}-"} if resumed else {}
         request_headers = dict(headers or {})
         request_headers.update(range_header)
         try:
             resp = session.get(url, headers=request_headers, stream=True, timeout=60)
+            if resp.status_code == 416 and resumed and not restarted_after_416:
+                # The .part may already hold every byte (killed between the
+                # last write and the rename). Finalize it if it verifies;
+                # otherwise discard it and restart once without Range.
+                restarted_after_416 = True
+                total = _content_range_total(resp)
+                resp.close()
+                if _part_is_complete(part, total, checksum):
+                    os.replace(part, dest)  # atomic rename
+                    return dest.stat().st_size
+                log.info("discarding unusable %s; restarting download", part.name)
+                part.unlink(missing_ok=True)
+                resumed = 0
+                resp = session.get(
+                    url, headers=dict(headers or {}), stream=True, timeout=60
+                )
             if resp.status_code not in (200, 206):
                 exc = parse_error(resp)
                 _attach_retry_after(exc, resp)
@@ -133,6 +186,35 @@ def stream_to_file(
 
     assert last_exc is not None
     raise DownloadError(str(last_exc)) from last_exc
+
+
+def _content_range_total(resp: requests.Response) -> int | None:
+    """Total size from a 416's ``Content-Range: bytes */N`` header, if any."""
+    match = re.fullmatch(
+        r"\s*bytes\s+\*/(\d+)\s*", resp.headers.get("Content-Range") or ""
+    )
+    return int(match.group(1)) if match else None
+
+
+def _part_is_complete(part: Path, total: int | None, checksum: str | None) -> bool:
+    """True if `part` provably holds the whole file.
+
+    Requires the server-reported total to match the .part size, and the md5
+    to match when a checksum is known. A matching checksum alone is enough
+    when the server reports no total.
+    """
+    if not part.exists():
+        return False
+    size = part.stat().st_size
+    if total is not None and total != size:
+        return False
+    if checksum:
+        hasher = hashlib.md5()
+        with open(part, "rb") as fh:
+            for chunk in iter(lambda: fh.read(CHUNK), b""):
+                hasher.update(chunk)
+        return hasher.hexdigest() == checksum.lower()
+    return total is not None
 
 
 def _backoff(attempt: int) -> float:

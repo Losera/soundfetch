@@ -66,9 +66,10 @@ def parse_error(response: requests.Response) -> HttpError:
     # Freesound/archive error bodies are {"detail": "..."} or plain text.
     try:
         body = response.json()
-        detail = body.get("detail") or body.get("error") or body.get("message")
-        if detail:
-            reason = str(detail)
+        if isinstance(body, dict):
+            detail = body.get("detail") or body.get("error") or body.get("message")
+            if detail:
+                reason = str(detail)
     except ValueError:
         text = response.text.strip()
         if text and len(text) < 200:
@@ -92,7 +93,8 @@ def retry(
     retry_on: set[int] | None = None,
 ) -> T:
     """Call fn, retrying on retryable statuses (honoring Retry-After) and
-    ConnectionError. `fn` must raise HttpError or requests.ConnectionError."""
+    ConnectionError/Timeout. `fn` must raise HttpError, requests.ConnectionError
+    or requests.Timeout."""
     retry_on = retry_on or RETRYABLE_STATUS
     last_exc: Exception | None = None
 
@@ -114,7 +116,7 @@ def retry(
             if exc.status not in retry_on or attempt + 1 >= attempts:
                 raise
             _sleep_with_jitter(base_delay, attempt)
-        except requests.ConnectionError as exc:
+        except (requests.ConnectionError, requests.Timeout) as exc:
             last_exc = exc
             if attempt + 1 >= attempts:
                 break
@@ -189,7 +191,12 @@ def _get_json_once(
         exc = parse_error(resp)
         _attach_retry_after(exc, resp)
         raise exc
-    return resp.json()
+    try:
+        return resp.json()
+    except ValueError as exc:
+        raise HttpError(
+            resp.status_code, "invalid JSON response body", resp.url
+        ) from exc
 
 
 def _attach_retry_after(exc: HttpError, resp: requests.Response) -> None:
