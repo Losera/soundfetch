@@ -746,3 +746,44 @@ class TestFreesoundAuthCommand:
         assert result.exit_code == 0, result.output
         assert "FREESOUND_CLIENT_SECRET looks identical" not in result.output
         assert not result.output.startswith("warning")
+
+
+# ---------------------------------------------------------------------------
+# Import cost: `soundfetch --help` must not pull in the network stack (SF-30a)
+# ---------------------------------------------------------------------------
+
+
+def _run_python(code: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=60
+    )
+
+
+def test_importing_cli_does_not_import_requests():
+    proc = _run_python(
+        "import sys, soundfetch.cli; "
+        "heavy = sorted({'requests', 'yt_dlp', 'soundfetch.api'} & set(sys.modules)); "
+        "assert not heavy, heavy"
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_lazy_package_still_exposes_public_api():
+    proc = _run_python(
+        "import soundfetch; "
+        "assert soundfetch.__version__; "
+        "missing = [n for n in soundfetch.__all__ if not hasattr(soundfetch, n)]; "
+        "assert not missing, missing; "
+        "assert 'freesound' in soundfetch.provider_names(); "
+        "from soundfetch import search, SoundRef, refs_from_manifest; "
+        "import soundfetch.api as api; assert soundfetch.search is api.search; "
+        "assert set(soundfetch.__all__) <= set(dir(soundfetch))"
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_lazy_package_raises_attribute_error_for_unknown_names():
+    import soundfetch
+
+    with pytest.raises(AttributeError, match="no_such_name"):
+        soundfetch.no_such_name  # noqa: B018
