@@ -1,6 +1,6 @@
 ---
-description: Reorient to Soundfetch's current repository state before substantive work.
-disable-model-invocation: true
+name: orient
+description: Session-start orientation for Soundfetch — live repo state (branch, working tree, recent commits, diff summary) plus a cold-entry briefing built from AGENTS.md and README.md. Run at the start of any non-trivial Soundfetch session or when returning after time away. Trigger on "where are we", "what's the status", "catch me up", "/orient".
 ---
 
 # Soundfetch orientation
